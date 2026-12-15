@@ -1,4 +1,4 @@
-# C++ Render v0.2
+# C++ Render v0.3
 General-purpose Android arm64 OpenGL ES 3 motion-guide engine. No default scene or topic-specific code. Import a compatible ZIP, preview and export silent H.264 MP4 at 30 FPS on device. The APK build is hosted on GitHub Actions; video rendering is not.
 
 ## Package format: cpp-render-v2
@@ -19,8 +19,11 @@ Example manifest:
  "objects": [{"mesh":0,"positionKeys":[[0,-1,0,0],[10,1,0,0]],"rotationKeys":[[0,0,0,0],[10,0,360,0]],"scale":[1,1,1],"color":[1,1,1,1]}]
 }
 ```
-All tracks can be a constant field or a field suffixed Keys, with rows [seconds, components...] in increasing order. Objects accept position, rotation (degrees, XYZ local Euler; matrix Rz Ry Rx), scale, color (RGBA); camera accepts position, target, fov (vertical degrees). Linear interpolation with endpoint holding. Optional meshKeys: [[seconds,meshIndex], ...] selects pre-baked alternate geometry using step interpolation; useful for baked deformation. World transforms are independent per object; bake parenting before export. Lighting: one directional light, ambient and simple specular shading, opaque/cutout materials only.
+All tracks can be a constant field or a field suffixed Keys, with rows [seconds, components...] in increasing order. Objects accept position, rotation (degrees, XYZ local Euler; matrix Rz Ry Rx), scale, color (RGBA); camera accepts position, target, fov (vertical degrees). Linear interpolation with endpoint holding. Optional meshKeys: [[seconds,meshIndex], ...] selects pre-baked alternate geometry using step interpolation; useful for baked deformation. World transforms are independent per object; bake parenting before export. Lighting: one directional light, hemispheric ambient, GGX direct-light material shader, optional shadow map, opaque/cutout materials only. v2 imports are retained.
 
-Current mobile safety limits: 96 MiB uncompressed ZIP, 1.5 million vertices across meshes, 16 million texture pixels across textures, max texture dimension 4096, 600 seconds, 4096 objects, 2048 meshes. Not a file-size-independent renderer. GLB/FBX/BLEND must be converted to this format; no direct skeletal rig, physics, PBR node graph, transparency sorting, audio or fluid simulation. Bake supported animation into meshes/transforms before packaging.
+Current mobile safety limits: 96 MiB uncompressed ZIP, 1.5 million vertices across meshes, 24 million unique texture pixels across albedo and normal textures, max texture dimension 4096, 600 seconds, 4096 objects, 2048 meshes. Not a file-size-independent renderer. GLB/FBX/BLEND must be converted to this format; no direct skeletal rig, physics, full PBR node graph, transparency sorting, audio or fluid simulation. Bake supported animation into meshes/transforms before packaging.
 
 Create independent sample: python3 cpp-render/tools/make_example.py Example_Animation.zip. Import that file in the app. No sample is bundled inside APK. See Actions for APK artifact. 
+
+## v3 additions
+Set format to cpp-render-v3. Optional root fields: shadows (default true for v3), shadowRadius (2..100 world units around current camera target), fogDensity (0..1), exposure (0.05..8). Per mesh: roughness (0.055..1), metallic (0..1), normalTexture (relative RGB tangent-space PNG/JPEG), normalStrength (0..3), water (boolean; horizontal opaque water approximation with animated waves, analytic sky reflection and Fresnel highlight). Per object: start/end seconds (visible during [start,end)). v2 files still load; old lighting output may change. Shared identical texture paths use one upload per context. Shadows are a single camera-target-centered 1536-square depth map with 3x3 PCF. No actual scene reflection/refraction, volumetric scattering, skeletal deformation or strand fur; bake character deformation in package geometry/animation. Phone GPU testing remains required.

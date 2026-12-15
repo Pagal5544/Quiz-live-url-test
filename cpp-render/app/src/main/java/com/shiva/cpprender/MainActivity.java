@@ -32,8 +32,10 @@ public class MainActivity extends Activity {
  static { System.loadLibrary("cpprender"); }
  static native long nativeInit();
  static native int nativeUpload(long engine,float[] vertices);
- static native void nativeBegin(long engine,int width,int height,float[] vp,float[] eye,float[] background,float[] light,float[] lightColor,float ambient);
- static native void nativeObject(long engine,int mesh,float[] model,float[] color,int texture);
+ static native boolean nativeShadowBegin(long engine,float[] lightVP);
+ static native void nativeShadowObject(long engine,int mesh,float[] model,float[] color,int texture);
+ static native void nativeBegin(long engine,int width,int height,float[] vp,float[] eye,float[] background,float[] light,float[] lightColor,float ambient,float[] lightVP,boolean shadows,float time,float fogDensity,float exposure);
+ static native void nativeObject(long engine,int mesh,float[] model,float[] color,int texture,int normal,float roughness,float metallic,float normalStrength,boolean water);
  static native void nativeRelease(long engine);
  private GLSurfaceView preview;
  private TextView status;
