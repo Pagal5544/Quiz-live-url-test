@@ -31,72 +31,56 @@ import javax.microedition.khronos.opengles.GL10;
 public class MainActivity extends Activity {
  static { System.loadLibrary("cpprender"); }
  static native long nativeInit();
- static native void nativeDraw(long engine,int width,int height,float time,float duration,float speed);
+ static native int nativeUpload(long engine,float[] vertices);
+ static native void nativeBegin(long engine,int width,int height,float[] vp,float[] eye,float[] background,float[] light,float[] lightColor,float ambient);
+ static native void nativeObject(long engine,int mesh,float[] model,float[] color,int texture);
  static native void nativeRelease(long engine);
  private GLSurfaceView preview;
  private TextView status;
- private Button export,importButton,demo,cancel;
+ private Button export,importButton,cancel;
  private Spinner res;
  private volatile boolean cancelled=false, busy=false;
- private volatile Scene scene=null;
+ private volatile AnimationScene scene=null;
  private volatile long start=System.nanoTime();
  private static final int PICK=41,SAVE=42;
  private File pendingFile;
- static final class Scene {
-  final float duration,speed;
-  Scene(float d,float s){duration=d;speed=s;}
- }
  @Override public void onCreate(Bundle b){
   super.onCreate(b);
   LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(12,12,12,12);
-  status=new TextView(this);status.setText("Import a scene ZIP or load demo");root.addView(status);
+  status=new TextView(this);status.setText("Import any compatible animation ZIP");root.addView(status);
   preview=new GLSurfaceView(this);preview.setEGLContextClientVersion(3);preview.setEGLConfigChooser(8,8,8,8,16,0);
   preview.setRenderer(new GLSurfaceView.Renderer(){
-   long engine=0;int w,h;
-   public void onSurfaceCreated(GL10 gl,javax.microedition.khronos.egl.EGLConfig cfg){try{engine=nativeInit();}catch(Exception e){runOnUiThread(()->status.setText("GPU init: "+e.getMessage()));}}
+   long engine=0;int w,h;AnimationScene current;AnimationScene.Gpu gpu;
+   public void onSurfaceCreated(GL10 gl,javax.microedition.khronos.egl.EGLConfig cfg){engine=0;current=null;gpu=null;try{engine=nativeInit();}catch(Exception e){runOnUiThread(()->status.setText("GPU init: "+e.getMessage()));}}
    public void onSurfaceChanged(GL10 gl,int width,int height){w=width;h=height;}
-   public void onDrawFrame(GL10 gl){Scene s=scene;if(s!=null&&engine!=0){float time=((System.nanoTime()-start)/1e9f)%s.duration;nativeDraw(engine,w,h,time,s.duration,s.speed);}else{android.opengl.GLES30.glClearColor(.02f,.07f,.09f,1);android.opengl.GLES30.glClear(android.opengl.GLES30.GL_COLOR_BUFFER_BIT);}}
+   public void onDrawFrame(GL10 gl){AnimationScene s=scene;if(s!=null&&engine!=0&&w>0&&h>0){try{if(s!=current){if(gpu!=null)gpu.release();nativeRelease(engine);engine=0;engine=nativeInit();gpu=s.upload(engine);current=s;}float time=((System.nanoTime()-start)/1e9f)%s.duration;s.draw(engine,gpu,w,h,time);}catch(Exception e){scene=null;runOnUiThread(()->{status.setText("Preview: "+e.getMessage());export.setEnabled(false);});}}else{android.opengl.GLES30.glClearColor(.02f,.07f,.09f,1);android.opengl.GLES30.glClear(android.opengl.GLES30.GL_COLOR_BUFFER_BIT);}}
   });
   preview.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
   root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
-  LinearLayout row=new LinearLayout(this);importButton=new Button(this);importButton.setText("Import ZIP");demo=new Button(this);demo.setText("Demo");
-  row.addView(importButton,new LinearLayout.LayoutParams(0,-2,1));row.addView(demo,new LinearLayout.LayoutParams(0,-2,1));root.addView(row);
+  LinearLayout row=new LinearLayout(this);importButton=new Button(this);importButton.setText("Import ZIP");
+  row.addView(importButton,new LinearLayout.LayoutParams(0,-2,1));root.addView(row);
   res=new Spinner(this);res.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"480 x 854","720 x 1280","1080 x 1920"}));res.setSelection(1);root.addView(res);
   export=new Button(this);export.setText("Export MP4 • 30 FPS");export.setEnabled(false);root.addView(export);
   cancel=new Button(this);cancel.setText("Cancel export");cancel.setEnabled(false);root.addView(cancel);
   setContentView(root);
-  demo.setOnClickListener(v->load(new Scene(10,.85f)));
   importButton.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK);});
   export.setOnClickListener(v->beginExport());cancel.setOnClickListener(v->cancelled=true);
  }
- void load(Scene s){scene=s;start=System.nanoTime();status.setText("Crocodile chase • "+s.duration+" s • Native GPU");export.setEnabled(!busy);}
+ void load(AnimationScene s){scene=s;start=System.nanoTime();status.setText(s.name+" • "+s.duration+" s • Native GPU");export.setEnabled(!busy);}
  @Override protected void onPause(){super.onPause();preview.onPause();}
  @Override protected void onResume(){super.onResume();preview.onResume();}
  @Override protected void onDestroy(){cancelled=true;super.onDestroy();}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null){if(request==SAVE&&pendingFile!=null){pendingFile.delete();pendingFile=null;status.setText("Save cancelled");}return;}
   Uri uri=data.getData();
-  if(request==PICK){try{load(readScene(uri));}catch(Exception e){status.setText("Import failed: "+e.getMessage());}}
+  if(request==PICK){importButton.setEnabled(false);export.setEnabled(false);status.setText("Reading scene ZIP...");new Thread(()->{try{AnimationScene s=AnimationScene.read(getContentResolver().openInputStream(uri));runOnUiThread(()->load(s));}catch(Exception e){runOnUiThread(()->status.setText("Import failed: "+e.getMessage()));}finally{runOnUiThread(()->{importButton.setEnabled(true);export.setEnabled(scene!=null&&!busy);});}},"ZIP-import").start();}
   if(request==SAVE&&pendingFile!=null){File f=pendingFile;pendingFile=null;try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("No output stream");copy(in,out);status.setText("MP4 saved");}catch(Exception e){status.setText("Save failed: "+e.getMessage());}finally{f.delete();}}
- }
- Scene readScene(Uri uri)throws Exception{
-  try(InputStream raw=getContentResolver().openInputStream(uri);ZipInputStream z=new ZipInputStream(raw)){
-   ZipEntry e;int entries=0;
-   while((e=z.getNextEntry())!=null){if(++entries>1000)throw new IOException("Too many entries");if(!"scene.json".equals(e.getName())||e.isDirectory())continue;
-    ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] a=new byte[4096];int n;while((n=z.read(a))!=-1){if(b.size()+n>65536)throw new IOException("Manifest exceeds 64 KB");b.write(a,0,n);}
-    JSONObject j=new JSONObject(b.toString("UTF-8"));
-    if(!"cpp-render-v1".equals(j.getString("format"))||!"crocodile-chase".equals(j.getString("scene")))throw new IOException("Unsupported format or scene");
-    double d=j.optDouble("duration",10),s=j.optDouble("speed",.85);
-    if(!Double.isFinite(d)||d<1||d>60||!Double.isFinite(s)||s<.1||s>3)throw new IOException("Duration or speed out of range");
-    return new Scene((float)d,(float)s);
-   }
-  }throw new IOException("scene.json missing at ZIP root");
  }
  static void copy(InputStream in,OutputStream out)throws IOException{byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
  void beginExport(){
-  Scene s=scene;if(s==null||busy)return;
+  AnimationScene s=scene;if(s==null||busy)return;
   int choice=res.getSelectedItemPosition();int w=choice==0?480:choice==1?720:1080,h=choice==0?854:choice==1?1280:1920;
-  busy=true;cancelled=false;export.setEnabled(false);importButton.setEnabled(false);demo.setEnabled(false);cancel.setEnabled(true);
+  busy=true;cancelled=false;export.setEnabled(false);importButton.setEnabled(false);cancel.setEnabled(true);
   preview.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
   new Thread(()->{File f=null;try{
    f=File.createTempFile("cpp-render-", ".mp4",getCacheDir());renderMovie(f,w,h,s);if(cancelled)throw new IOException("Cancelled");
@@ -108,7 +92,7 @@ public class MainActivity extends Activity {
     done.delete();runOnUiThread(()->status.setText("Saved to Movies/CppRender"));
    }else{runOnUiThread(()->{pendingFile=done;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("video/mp4");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"CppRender.mp4");startActivityForResult(i,SAVE);});}
   }catch(Exception e){if(f!=null)f.delete();runOnUiThread(()->status.setText("Export: "+e.getMessage()));}
-  finally{busy=false;runOnUiThread(()->{export.setEnabled(scene!=null);importButton.setEnabled(true);demo.setEnabled(true);cancel.setEnabled(false);preview.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});}},"GPU-export").start();
+  finally{busy=false;runOnUiThread(()->{export.setEnabled(scene!=null);importButton.setEnabled(true);cancel.setEnabled(false);preview.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});}},"GPU-export").start();
  }
  static void check(boolean b,String msg)throws IOException{if(!b)throw new IOException(msg+" (EGL "+Integer.toHexString(EGL14.eglGetError())+")");}
  final class EncoderDrain {
@@ -129,10 +113,10 @@ public class MainActivity extends Activity {
    }
   }
  }
- void renderMovie(File file,int w,int h,Scene s)throws Exception{
+ void renderMovie(File file,int w,int h,AnimationScene s)throws Exception{
   MediaCodec codec=null;MediaMuxer mux=null;EncoderDrain drain=null;Surface input=null;
   EGLDisplay display=EGL14.EGL_NO_DISPLAY;EGLContext context=EGL14.EGL_NO_CONTEXT;EGLSurface surface=EGL14.EGL_NO_SURFACE;
-  long engine=0;boolean codecStarted=false;
+  long engine=0;AnimationScene.Gpu gpu=null;boolean codecStarted=false;
   try{
    MediaFormat f=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,w,h);f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);f.setInteger(MediaFormat.KEY_BIT_RATE,w>=1080?12000000:w>=720?6500000:3000000);f.setInteger(MediaFormat.KEY_FRAME_RATE,30);f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
    // Prefer a hardware AVC encoder; do not silently use a software video encoder.
@@ -149,14 +133,14 @@ public class MainActivity extends Activity {
    EGLConfig[] cfg=new EGLConfig[1];int[] n=new int[1];check(EGL14.eglChooseConfig(display,attrs,0,cfg,0,1,n,0)&&n[0]>0,"Recordable EGL config");
    context=EGL14.eglCreateContext(display,cfg[0],EGL14.EGL_NO_CONTEXT,new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION,3,EGL14.EGL_NONE},0);check(context!=EGL14.EGL_NO_CONTEXT,"GLES3 context");
    surface=EGL14.eglCreateWindowSurface(display,cfg[0],input,new int[]{EGL14.EGL_NONE},0);check(surface!=EGL14.EGL_NO_SURFACE,"Encoder surface");check(EGL14.eglMakeCurrent(display,surface,surface,context),"Make current");
-   engine=nativeInit();int frames=Math.round(s.duration*30);
-   for(int i=0;i<frames;i++){if(cancelled)throw new IOException("Cancelled");drain.drain(false);nativeDraw(engine,w,h,i/30f,s.duration,s.speed);
+   engine=nativeInit();gpu=s.upload(engine);int frames=Math.round(s.duration*30);
+   for(int i=0;i<frames;i++){if(cancelled)throw new IOException("Cancelled");drain.drain(false);s.draw(engine,gpu,w,h,i/30f);
     check(EGLExt.eglPresentationTimeANDROID(display,surface,i*1_000_000_000L/30),"PTS");check(EGL14.eglSwapBuffers(display,surface),"Swap");
     if(i%10==0||i==frames-1){int frame=i+1;runOnUiThread(()->status.setText("Rendering "+frame+"/"+frames+" frames"));}
    }
    codec.signalEndOfInputStream();drain.drain(true);if(!drain.started)throw new IOException("No video track");mux.stop();drain.started=false;
   }finally{
-   if(engine!=0)nativeRelease(engine);
+   if(gpu!=null)gpu.release();if(engine!=0)nativeRelease(engine);
    if(display!=EGL14.EGL_NO_DISPLAY){EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);if(surface!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,surface);if(context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context);EGL14.eglReleaseThread();EGL14.eglTerminate(display);}
    if(codec!=null){if(codecStarted)try{codec.stop();}catch(Exception ignored){}codec.release();}
    if(input!=null)input.release();
