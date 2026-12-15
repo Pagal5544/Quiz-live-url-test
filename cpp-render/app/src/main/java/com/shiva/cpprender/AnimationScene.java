@@ -12,9 +12,9 @@ import java.util.zip.*;
 
 final class AnimationScene {
  static final int LIMIT=96*1024*1024, MAX_VERTICES=1500000;
- String name;float duration;float[] background,light,lightColor;float ambient,fogDensity,exposure,shadowRadius;boolean shadows;Track camera,target,fov;
+ String name;float duration;float[] background,light,lightColor;float ambient,fogDensity,exposure,shadowRadius;boolean shadows;Track camera,target,fov;String customShader,importWarning="";final ArrayList<Rig> rigs=new ArrayList<>();
  final ArrayList<Mesh> meshes=new ArrayList<>();final ArrayList<Node> nodes=new ArrayList<>();
- static final class Mesh {float[] vertices;byte[] image,normal;float roughness=.55f,metallic=0,normalStrength=1;boolean water=false;}
+ static final class Mesh {float[] vertices;byte[] image,normal,weights;int rig=-1;float[] params={0,0,0,0};float roughness=.55f,metallic=0,normalStrength=1;boolean water=false;}
  static final class Node {int mesh;Track position,rotation,scale,color;int[] meshFrames;float[] meshTimes;float start,end;}
  static final class Track {
   final float[] times;final float[][] values;
@@ -33,14 +33,23 @@ final class AnimationScene {
  static float[] vec(JSONObject o,String key,float[] fallback)throws Exception{JSONArray a=o.optJSONArray(key);if(a==null)return fallback.clone();if(a.length()!=fallback.length)throw new IOException("Wrong vector size: "+key);float[] v=new float[a.length()];for(int i=0;i<v.length;i++)v[i]=number(a.getDouble(i));return v;}
  static Track track(JSONObject o,String key,float[] defaults,float d)throws Exception{JSONArray a=o.optJSONArray(key+"Keys");return a==null?new Track(vec(o,key,defaults)):new Track(a,defaults.length,d);}
  static byte[] entry(Map<String,byte[]> files,String path)throws IOException{byte[] b=files.get(path);if(b==null)throw new IOException("Missing ZIP asset: "+path);return b;}
- static AnimationScene read(InputStream input)throws Exception{
+ static AnimationScene read(InputStream input,boolean trustedShaders)throws Exception{
   if(input==null)throw new IOException("Cannot open ZIP");Map<String,byte[]> files=new HashMap<>();int total=0,count=0;byte[] buffer=new byte[65536];
   try(ZipInputStream z=new ZipInputStream(input)){ZipEntry e;while((e=z.getNextEntry())!=null){if(++count>4096)throw new IOException("Too many ZIP entries");if(e.isDirectory())continue;String name=e.getName();if(name.startsWith("/")||name.contains("..")||name.contains("\\")||files.containsKey(name))throw new IOException("Unsafe or duplicate asset path");
    ByteArrayOutputStream out=new ByteArrayOutputStream();int n;while((n=z.read(buffer))!=-1){if(n>LIMIT-total)throw new IOException("ZIP exceeds 96 MiB uncompressed budget");total+=n;out.write(buffer,0,n);}files.put(name,out.toByteArray());}}
   byte[] manifest=entry(files,"scene.json");if(manifest.length>8*1024*1024)throw new IOException("Manifest too large");
-  JSONObject j=new JSONObject(new String(manifest,java.nio.charset.StandardCharsets.UTF_8));String version=j.getString("format");if(!"cpp-render-v2".equals(version)&&!"cpp-render-v3".equals(version))throw new IOException("Expected cpp-render-v2 or cpp-render-v3");
+  JSONObject j=new JSONObject(new String(manifest,java.nio.charset.StandardCharsets.UTF_8));String version=j.getString("format");if(!"cpp-render-v2".equals(version)&&!"cpp-render-v3".equals(version)&&!"cpp-render-v4".equals(version))throw new IOException("Expected cpp-render-v2, v3 or v4");
   AnimationScene s=new AnimationScene();s.name=j.optString("name","Imported animation");s.duration=number(j.getDouble("duration"));if(s.duration<1f/30||s.duration>600)throw new IOException("Duration must be between one frame and 600 seconds");
-  s.background=vec(j,"background",new float[]{.05f,.08f,.1f});s.light=vec(j,"lightDirection",new float[]{-.4f,1,.5f});s.lightColor=vec(j,"lightColor",new float[]{1,1,1});s.ambient=number(j.optDouble("ambient",.35));s.exposure=Math.max(.05f,Math.min(8f,number(j.optDouble("exposure",1))));s.fogDensity=Math.max(0,Math.min(1,number(j.optDouble("fogDensity",0))));s.shadowRadius=Math.max(2,Math.min(100,number(j.optDouble("shadowRadius",12))));s.shadows=j.optBoolean("shadows",version.equals("cpp-render-v3"));
+  s.background=vec(j,"background",new float[]{.05f,.08f,.1f});s.light=vec(j,"lightDirection",new float[]{-.4f,1,.5f});s.lightColor=vec(j,"lightColor",new float[]{1,1,1});s.ambient=number(j.optDouble("ambient",.35));s.exposure=Math.max(.05f,Math.min(8f,number(j.optDouble("exposure",1))));s.fogDensity=Math.max(0,Math.min(1,number(j.optDouble("fogDensity",0))));s.shadowRadius=Math.max(2,Math.min(100,number(j.optDouble("shadowRadius",12))));s.shadows=j.optBoolean("shadows",!version.equals("cpp-render-v2"));
+  if(j.has("fragmentShader")){
+   byte[] src=entry(files,j.getString("fragmentShader"));
+   if(src.length==0||src.length>65536)throw new IOException("Custom GLSL source must be 1..65536 bytes");
+   if(trustedShaders){s.customShader=new String(src,java.nio.charset.StandardCharsets.UTF_8);if(s.customShader.indexOf(0)>=0)throw new IOException("GLSL contains NUL");}
+   else s.importWarning="Custom shader disabled (trust switch off)";
+  }
+  JSONArray rigDefs=j.optJSONArray("rigs");
+  if(rigDefs!=null){if(rigDefs.length()>32)throw new IOException("At most 32 rigs per package");for(int i=0;i<rigDefs.length();i++){JSONObject rd=rigDefs.getJSONObject(i);s.rigs.add(Rig.read(new JSONObject(new String(entry(files,rd.getString("file")),java.nio.charset.StandardCharsets.UTF_8)),rd,s.duration));}}
+  else if(files.containsKey("rig.json")){s.rigs.add(Rig.read(new JSONObject(new String(entry(files,"rig.json"),java.nio.charset.StandardCharsets.UTF_8)),j,s.duration));}
   JSONObject c=j.getJSONObject("camera");s.camera=track(c,"position",new float[]{0,2,7},s.duration);s.target=track(c,"target",new float[]{0,0,0},s.duration);s.fov=track(c,"fov",new float[]{45},s.duration);
   JSONArray m=j.getJSONArray("meshes");if(m.length()<1||m.length()>2048)throw new IOException("Invalid mesh count");
   int vertices=0;for(int i=0;i<m.length();i++){JSONObject def=m.getJSONObject(i);byte[] raw=entry(files,def.getString("file"));if(raw.length==0||raw.length%96!=0)throw new IOException("Mesh must contain complete triangles of 8 float vertices");
@@ -52,6 +61,13 @@ final class AnimationScene {
    mesh.metallic=Math.max(0,Math.min(1,number(def.optDouble("metallic",0))));
    mesh.normalStrength=Math.max(0,Math.min(3,number(def.optDouble("normalStrength",1))));
    mesh.water=def.optBoolean("water",false);
+   mesh.params=vec(def,"effectParams",new float[]{0,0,0,0});
+   String meshPath=def.getString("file");int selected=def.optInt("rig",-2);
+   if(selected < -2 || selected>=s.rigs.size())throw new IOException("Invalid rig index");
+   if(selected==-2){for(int k=0;k<s.rigs.size();k++)if(s.rigs.get(k).weightFiles.containsKey(meshPath)){if(mesh.rig>=0)throw new IOException("Ambiguous rig for "+meshPath);mesh.rig=k;}}
+   else mesh.rig=selected;
+   if(mesh.rig>=0){Rig rig=s.rigs.get(mesh.rig);String weightPath=def.optString("weights",rig.weightFiles.get(meshPath));if(weightPath==null||weightPath.isEmpty())throw new IOException("Missing skin weights: "+meshPath);mesh.weights=entry(files,weightPath);rig.validate(mesh.weights,v);}
+   else if(def.has("weights"))throw new IOException("Skin weights require a rig");
    s.meshes.add(mesh);
   }
   JSONArray objects=j.getJSONArray("objects");if(objects.length()<1||objects.length()>4096)throw new IOException("Invalid object count");
@@ -66,7 +82,7 @@ final class AnimationScene {
  static final class Gpu {
   final int[] ids,tex,normal;
   final IdentityHashMap<byte[],Integer> cache=new IdentityHashMap<>();
-  long texturePixels=0;Gpu(int n){ids=new int[n];tex=new int[n];normal=new int[n];}
+  String warnings="";long texturePixels=0;Gpu(int n){ids=new int[n];tex=new int[n];normal=new int[n];}
   void release(){for(int id:cache.values())GLES30.glDeleteTextures(1,new int[]{id},0);cache.clear();}
   int texture(byte[] data)throws IOException{
    if(data==null)return 0;Integer cached=cache.get(data);if(cached!=null)return cached;
@@ -82,8 +98,9 @@ final class AnimationScene {
  }
  Gpu upload(long engine)throws IOException{
   Gpu g=new Gpu(meshes.size());try{
-   for(int i=0;i<meshes.size();i++){Mesh m=meshes.get(i);g.ids[i]=MainActivity.nativeUpload(engine,m.vertices);if(g.ids[i]<0)throw new IOException("GPU mesh upload failed");g.tex[i]=g.texture(m.image);g.normal[i]=g.texture(m.normal);}
-   return g;
+   if(customShader!=null)MainActivity.nativeCustomShader(engine,customShader);
+   for(int i=0;i<meshes.size();i++){Mesh m=meshes.get(i);g.ids[i]=MainActivity.nativeUpload(engine,m.vertices);if(g.ids[i]<0)throw new IOException("GPU mesh upload failed");if(m.weights!=null&&!MainActivity.nativeUploadSkin(engine,g.ids[i],m.weights))throw new IOException("GPU skin upload failed");g.tex[i]=g.texture(m.image);g.normal[i]=g.texture(m.normal);}
+   g.warnings=warnings(engine);return g;
   }catch(Exception e){g.release();throw e;}
  }
  final float[] eye=new float[3],aim=new float[3],field=new float[1],view=new float[16],projection=new float[16],vp=new float[16],lightVP=new float[16],lightView=new float[16],lightProjection=new float[16],model=new float[16],p=new float[3],r=new float[3],sc=new float[3],col=new float[4];
@@ -93,7 +110,10 @@ final class AnimationScene {
    for(int i=0;i<3;i++)if(Math.abs(sc[i])<.00001f)sc[i]=.00001f;Matrix.scaleM(model,0,sc[0],sc[1],sc[2]);
  }
  int meshAt(Node n,float t){int m=n.mesh;if(n.meshTimes!=null){int k=Arrays.binarySearch(n.meshTimes,t);if(k<0)k=-k-2;if(k>=0)m=n.meshFrames[k];}return m;}
+ String warnings(long engine){String n=MainActivity.nativeDiagnostics(engine);return importWarning.isEmpty()?n:n.isEmpty()?importWarning:importWarning+" | "+n;}
+ int bindRig(long engine,int active,Mesh m){if(m.rig>=0&&active!=m.rig){MainActivity.nativePose(engine,rigs.get(m.rig).palette);return m.rig;}return active;}
  synchronized void draw(long engine,Gpu gpu,int w,int h,float t){
+  for(Rig rig:rigs)rig.sample(t);
   camera.sample(t,eye);target.sample(t,aim);fov.sample(t,field);
   float dx=aim[0]-eye[0],dy=aim[1]-eye[1],dz=aim[2]-eye[2];if(dx*dx+dy*dy+dz*dz<1e-8f)aim[2]-=1;
   boolean vertical=dx*dx+dz*dz<1e-8f;
@@ -104,8 +124,9 @@ final class AnimationScene {
   boolean overhead=Math.abs(ly)>.98f;Matrix.setLookAtM(lightView,0,aim[0]+lx*dist,aim[1]+ly*dist,aim[2]+lz*dist,aim[0],aim[1],aim[2],0,overhead?0:1,overhead?1:0);
   Matrix.orthoM(lightProjection,0,-radius,radius,-radius,radius,.1f,radius*4.5f);Matrix.multiplyMM(lightVP,0,lightProjection,0,lightView,0);
   boolean shadowActive=shadows&&MainActivity.nativeShadowBegin(engine,lightVP);
-  if(shadowActive)for(Node n:nodes){if(t<n.start||t>=n.end)continue;int m=meshAt(n,t);if(meshes.get(m).water)continue;transform(n,t);MainActivity.nativeShadowObject(engine,gpu.ids[m],model,col,gpu.tex[m]);}
+  int activeRig=-1;
+  if(shadowActive)for(Node n:nodes){if(t<n.start||t>=n.end)continue;int m=meshAt(n,t);if(meshes.get(m).water)continue;activeRig=bindRig(engine,activeRig,meshes.get(m));transform(n,t);MainActivity.nativeShadowObject(engine,gpu.ids[m],model,col,gpu.tex[m]);}
   MainActivity.nativeBegin(engine,w,h,vp,eye,background,light,lightColor,ambient,lightVP,shadowActive,t,fogDensity,exposure);
-  for(Node n:nodes){if(t<n.start||t>=n.end)continue;int m=meshAt(n,t);Mesh mat=meshes.get(m);transform(n,t);MainActivity.nativeObject(engine,gpu.ids[m],model,col,gpu.tex[m],gpu.normal[m],mat.roughness,mat.metallic,mat.normalStrength,mat.water);}
+  for(Node n:nodes){if(t<n.start||t>=n.end)continue;int m=meshAt(n,t);Mesh mat=meshes.get(m);activeRig=bindRig(engine,activeRig,mat);transform(n,t);MainActivity.nativeObject(engine,gpu.ids[m],model,col,gpu.tex[m],gpu.normal[m],mat.roughness,mat.metallic,mat.normalStrength,mat.water,mat.params);}
  }
 }
