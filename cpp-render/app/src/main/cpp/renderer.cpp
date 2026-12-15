@@ -101,7 +101,8 @@ out vec2 st;
 void main(){st=uv;gl_Position=lightVP*model*vec4(pos,1.);}
 )";
 const char* sf=R"(#version 300 es
-precision mediump float;
+precision highp float;
+precision highp int;
 in vec2 st;uniform vec4 color;uniform sampler2D tex;uniform int textured;
 void main(){float a=color.a;if(textured==1)a*=texture(tex,st).a;if(a<.025)discard;}
 )";
