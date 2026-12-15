@@ -6,11 +6,12 @@
 namespace {
 const char* vs=R"(#version 300 es
 precision highp float;
+precision highp int;
 layout(location=0) in vec3 pos;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv;
 uniform mat4 vp,model,lightVP;
-uniform int water;
+uniform highp int water;
 uniform float clock;
 out vec3 world,n;
 out vec2 st;
@@ -22,12 +23,13 @@ void main(){
 })";
 const char* fs=R"(#version 300 es
 precision highp float;
+precision highp int;
 in vec3 world,n;in vec2 st;in vec4 shadowCoord;
 uniform vec4 color;
 uniform vec3 eye,light,lightColor,background;
 uniform float ambient,roughness,metallic,normalStrength,clock,fogDensity,exposure;
 uniform sampler2D tex,normalTex,shadowTex;
-uniform int textured,hasNormal,shadows,water;
+uniform highp int textured,hasNormal,shadows,water;
 out vec4 frag;
 const float PI=3.14159265;
 vec3 fresnel(float x,vec3 f0){return f0+(1.-f0)*pow(1.-clamp(x,0.,1.),5.);}
@@ -91,6 +93,7 @@ void main(){
 })";
 const char* sv=R"(#version 300 es
 precision highp float;
+precision highp int;
 layout(location=0) in vec3 pos;
 layout(location=2) in vec2 uv;
 uniform mat4 lightVP,model;
